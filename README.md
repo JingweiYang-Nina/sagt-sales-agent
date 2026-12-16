@@ -1,121 +1,123 @@
-# Sagt：基于 LangGraph 的零售销售多智能体系统
+# Sagt: A LangGraph Multi-Agent System for Retail Sales
 
-## 项目概述
+**English** | [中文](README.zh-CN.md)
 
-Sagt 是面向零售行业导购的销售智能体系统。系统聚合单个客户的多源业务数据（客户信息、企业微信会话、微信客服记录、标签体系、微信小店订单），由大模型完成**客户画像、客户标签、聊天建议、客服建议、日程建议**五类任务，并支持自由对话，辅助导购进行客户关系维护，提升销售效率与服务质量。
+## Overview
 
-系统以 **LangGraph** 编排：主图串行加载客户上下文，经**意图识别**通过条件边路由至对应任务子图；对会修改客户档案的任务（画像、标签、日程），在结果确认节点通过 **interrupt 实现人工在环（Human-in-the-Loop）审核**，确认后写入 **LangGraph Store 长期记忆**。执行过程以**流式输出**推送至前端，实时展示各节点进度；服务以 **Docker Compose** 部署（langgraph-api + PostgreSQL + Redis），并通过自建 **Langfuse** 实现全链路可观测。
+Sagt is a sales agent system for in-store retail sales associates. It aggregates multi-source business data for a single customer (customer profile, WeCom chats, WeChat Customer Service records, the tag taxonomy and WeChat Shop orders) and uses an LLM to perform five tasks — **customer profiling, customer tagging, chat suggestions, customer service suggestions and schedule suggestions** — plus free-form conversation. It helps sales associates maintain customer relationships and improves sales efficiency and service quality.
 
-
-| 任务   | 子图                    | 输出                                  | 人工确认 | 确认后动作               |
-| ---- | --------------------- | ----------------------------------- | ---- | ------------------- |
-| 客户画像 | `profile_suggestion`  | 20 余项画像字段（职业、家庭、消费场景、口感偏好、消费频率与金额等） | 是    | 写入 Store 客户档案       |
-| 客户标签 | `tag_suggestion`      | 基于全局标签体系的标签推荐                       | 是    | 写入 Store，同步企业微信客户标签 |
-| 聊天建议 | `chat_suggestion`     | 下一句回复话术 + 推荐理由                      | 否    | 直接返回                |
-| 客服建议 | `kf_chat_suggestion`  | 微信客服渠道回复建议                          | 否    | 直接返回                |
-| 日程建议 | `schedule_suggestion` | 从会话中识别约定事项，生成日程时间与内容                | 是    | 创建企业微信日历日程          |
-| 自由对话 | `sagt_sub_graph_talk` | 针对侧边栏输入框的自然语言提问，结合客户上下文作答           | 否    | 直接返回                |
+The system is orchestrated with **LangGraph**. The main graph loads customer context sequentially, then **intent detection** routes the request through conditional edges to the matching task subgraph. For tasks that modify customer records (profile, tags, schedule), a confirmation node uses **interrupt to implement Human-in-the-Loop review**, and only confirmed results are written to **LangGraph Store long-term memory**. Execution is **streamed** to the front end so progress through each node is shown in real time. The service is deployed with **Docker Compose** (langgraph-api + PostgreSQL + Redis), with end-to-end observability through self-hosted **Langfuse**.
 
 
-**部署方式**：
+| Task | Subgraph | Output | Human review | Action after confirmation |
+| ---- | -------- | ------ | ------------ | ------------------------- |
+| Customer profile | `profile_suggestion` | 20+ profile fields (occupation, family, purchase occasions, taste preferences, purchase frequency and spend, etc.) | Yes | Write customer record to Store |
+| Customer tags | `tag_suggestion` | Tag recommendations based on the global tag taxonomy | Yes | Write to Store, sync WeCom customer tags |
+| Chat suggestion | `chat_suggestion` | Suggested next reply + rationale | No | Return directly |
+| Customer service suggestion | `kf_chat_suggestion` | Reply suggestion for the WeChat Customer Service channel | No | Return directly |
+| Schedule suggestion | `schedule_suggestion` | Detects commitments in the chat and generates a schedule time and content | Yes | Create a WeCom calendar event |
+| Free conversation | `sagt_sub_graph_talk` | Answers natural-language questions from the sidebar input box using customer context | No | Return directly |
 
-- **本地开发**：`langgraph dev` 启动 Agent 服务，配合 LangGraph Studio 进行图结构可视化与交互调试
-- **Docker Compose**：基于 `langchain/langgraph-api` 构建业务镜像，与 PostgreSQL、Redis 一键编排部署
-- **Standalone**：业务镜像以单容器运行，连接独立部署的 PostgreSQL 与 Redis
-- **可观测服务**：Langfuse 独立部署于单独的 ECS，接收 Agent 运行 Trace
 
+**Deployment options**:
 
-
-## 核心模块
+- **Local development**: start the agent service with `langgraph dev` and use LangGraph Studio to visualise and interactively debug the graph
+- **Docker Compose**: build a business image from `langchain/langgraph-api` and deploy it together with PostgreSQL and Redis in one command
+- **Standalone**: run the business image as a single container connected to separately deployed PostgreSQL and Redis
+- **Observability**: Langfuse runs on a separate ECS instance and receives agent run traces
 
 
 
-### sagt_agent：核心智能分析引擎
-
-**核心职责**：基于客户数据分析，为导购提供智能化的客户关系维护支持。
-
-- **智能聊天建议**：基于客户历史会话与消费偏好，生成个性化沟通话术及推荐理由
-- **自动标签标注**：分析客户特征，结合企业标签体系为客户推荐合适的标签
-- **智能日程管理**：根据会话中的约定事项，为导购生成日程并创建日历提醒
-- **客户画像提取**：深度分析会话与订单数据，生成包含偏好、需求、消费能力等维度的客户 Profile
-- **客服建议**：针对微信客服渠道的客户咨询生成回复建议
+## Core Modules
 
 
 
-### sagt_client：智能体 API 客户端
+### sagt_agent: core analysis engine
 
-**核心职责**：封装 Sagt 智能体系统 API，提供标准化的数据访问与操作接口。
+**Responsibility**: analyse customer data to support sales associates in maintaining customer relationships.
 
-- **API 封装**：基于 langgraph-sdk 封装 Assistants / Threads / Runs 调用、中断查询与恢复
-- **数据管理**：封装 Store 读写，支持智能体数据的读取、写入与更新
-- **记忆维护**：初始化与维护客户关系的长期记忆数据
-
-
-
-### sagt_admin：智能体管理后台
-
-**核心职责**：提供 Sagt 智能体系统的可视化管理与监控界面。
-
-- **员工管理**：查看授权员工信息
-- **客户管理**：查看员工名下客户信息、客户画像与标签
-- **会话监控**：查看员工与客户的会话记录和沟通历史
-- **服务记录**：查看客户的微信客服交互记录
-- **订单管理**：查看客户微信小店订单与购买行为
+- **Chat suggestions**: generate personalised talking points and rationale from chat history and purchase preferences
+- **Automatic tagging**: analyse customer characteristics and recommend tags from the company's tag taxonomy
+- **Schedule management**: create schedule entries and calendar reminders from commitments made in chats
+- **Customer profiling**: analyse chats and orders in depth to build a customer profile covering preferences, needs and spending power
+- **Customer service suggestions**: generate reply suggestions for enquiries on the WeChat Customer Service channel
 
 
 
-### sagt_sidebar：导购侧边栏
+### sagt_client: agent API client
 
-**核心职责**：提供导购与智能体的交互界面，审核 Agent 操作（人工介入管控）。
+**Responsibility**: wrap the Sagt agent API and provide standard interfaces for data access and operations.
 
-- **智能对话界面**：Web 界面，支持导购与智能体进行自然语言交互
-- **菜单化操作**：预设客户画像、客户标签、聊天建议、客服建议、日程建议五类业务场景
-- **自由提问**：输入框支持自然语言提问，由意图识别分派至对应任务或自由对话
-- **实时流式响应**：实时展示智能体各执行阶段与结果
-- **中断确认机制**：当智能体需要人工决策时提供确认界面，支持确认、放弃、重新生成
+- **API wrapper**: wraps Assistants / Threads / Runs calls, interrupt lookup and resume on top of langgraph-sdk
+- **Data management**: wraps Store reads and writes for reading, writing and updating agent data
+- **Memory maintenance**: initialises and maintains long-term customer relationship memory
 
 
 
-## 技术栈
+### sagt_admin: admin console
 
+**Responsibility**: provide a visual management and monitoring interface for the Sagt system.
 
-| 环节       | 工具                                                                                      |
-| -------- | --------------------------------------------------------------------------------------- |
-| Agent 编排 | LangGraph（StateGraph、子图、条件边、reducer、interrupt / Command）                                |
-| Agent 服务 | LangGraph Server（`langgraph dev` / `langgraph-api` 镜像）、自定义鉴权 `auth.py`、扩展路由 `webapp.py` |
-| 大模型      | 通义千问 qwen-plus（DashScope OpenAI 兼容接口）                                                   |
-| 结构化输出    | Pydantic（JSON Schema + 示例注入 Prompt）                                                     |
-| 记忆       | Checkpointer（线程级短期记忆）、Store（跨会话长期记忆）                                                    |
-| 持久化与队列   | PostgreSQL 16（Checkpoint / Store 持久化）、Redis 6（任务队列与流式消息）                                |
-| 客户端      | langgraph-sdk（Assistants / Threads / Runs / Store API）                                  |
-| 管理后台     | Flask + Jinja2                                                                          |
-| 侧边栏      | FastAPI（StreamingResponse）+ 原生 HTML / CSS / JavaScript                                  |
-| 可观测性     | Langfuse（自建）、LangSmith、LangGraph Studio                                                 |
-| 外部集成     | 企业微信 API（客户标签 `mark_tag`、日程 `oa/schedule/add`、应用消息通知）                                   |
-| 部署       | Docker、Docker Compose、uv                                                                |
-| 运行环境     | 阿里云 ECS（Agent：2 vCPU / 4 GiB；Langfuse：4 vCPU / 8 GiB），Alibaba Cloud Linux 3             |
+- **Employees**: view authorised employees
+- **Customers**: view each employee's customers, with their profiles and tags
+- **Chat monitoring**: view chat records and communication history between employees and customers
+- **Service records**: view customers' WeChat Customer Service interactions
+- **Orders**: view customers' WeChat Shop orders and purchase behaviour
 
 
 
+### sagt_sidebar: sales associate sidebar
 
-## 系统架构
+**Responsibility**: the interface where sales associates interact with the agent and review its actions (human oversight).
+
+- **Chat interface**: a web UI for natural-language interaction with the agent
+- **Menu actions**: preset entries for the five business scenarios — profile, tags, chat suggestion, customer service suggestion and schedule suggestion
+- **Free-form questions**: the input box accepts natural-language questions, which intent detection routes to a task or to free conversation
+- **Real-time streaming**: shows each execution stage and its result as it happens
+- **Interrupt confirmation**: when the agent needs a human decision, a confirmation view lets the associate confirm, discard or regenerate
 
 
 
-### 整体架构
+## Tech Stack
+
+
+| Area | Tools |
+| ---- | ----- |
+| Agent orchestration | LangGraph (StateGraph, subgraphs, conditional edges, reducers, interrupt / Command) |
+| Agent service | LangGraph Server (`langgraph dev` / `langgraph-api` image), custom auth `auth.py`, custom routes `webapp.py` |
+| LLM | Qwen qwen-plus (DashScope OpenAI-compatible API) |
+| Structured output | Pydantic (JSON Schema + examples injected into the prompt) |
+| Memory | Checkpointer (thread-level short-term memory), Store (cross-session long-term memory) |
+| Persistence and queue | PostgreSQL 16 (checkpoint / Store persistence), Redis 6 (task queue and streaming messages) |
+| Client | langgraph-sdk (Assistants / Threads / Runs / Store API) |
+| Admin console | Flask + Jinja2 |
+| Sidebar | FastAPI (StreamingResponse) + plain HTML / CSS / JavaScript |
+| Observability | Langfuse (self-hosted), LangSmith, LangGraph Studio |
+| Integrations | WeCom API (customer tags `mark_tag`, schedules `oa/schedule/add`, app message notifications) |
+| Deployment | Docker, Docker Compose, uv |
+| Runtime | Alibaba Cloud ECS (agent: 2 vCPU / 4 GiB; Langfuse: 4 vCPU / 8 GiB), Alibaba Cloud Linux 3 |
+
+
+
+
+## Architecture
+
+
+
+### Overall architecture
 
 ```mermaid
 flowchart LR
-    U1["sagt_sidebar :8000<br/>导购侧边栏"] -->|Runs API + 流式| API
-    U2["sagt_admin :5000<br/>管理后台"] -->|Store API| API
-    C["sagt_client<br/>数据管理 / 调试"] -->|HTTP| API
-    subgraph S["Sagt Agent 服务 :2024"]
-        API["鉴权<br/>Assistants / Threads / Runs / Store"] --> G["sagt Graph"]
+    U1["sagt_sidebar :8000<br/>sales associate sidebar"] -->|Runs API + streaming| API
+    U2["sagt_admin :5000<br/>admin console"] -->|Store API| API
+    C["sagt_client<br/>data management / debugging"] -->|HTTP| API
+    subgraph S["Sagt agent service :2024"]
+        API["Auth<br/>Assistants / Threads / Runs / Store"] --> G["sagt graph"]
     end
     G <--> PG[("PostgreSQL<br/>Checkpoint + Store")]
-    API <--> RD[("Redis<br/>任务队列 / 流式消息")]
-    G -->|OpenAI 兼容接口| LLM["qwen-plus"]
-    G -->|企业微信 API| WX["标签 / 日程 / 通知"]
+    API <--> RD[("Redis<br/>task queue / streaming")]
+    G -->|OpenAI-compatible API| LLM["qwen-plus"]
+    G -->|WeCom API| WX["tags / schedules / notifications"]
     G -.->|Trace| LF["Langfuse"]
 ```
 
@@ -123,7 +125,7 @@ flowchart LR
 
 
 
-### Agent 主图
+### Agent main graph
 
 ```mermaid
 flowchart TD
@@ -141,7 +143,7 @@ flowchart TD
     J -.-> K3["chat_suggestion"]
     J -.-> K4["kf_chat_suggestion"]
     J -.-> K5["schedule_suggestion"]
-    J -.-> K6["talk（自由对话）"]
+    J -.-> K6["talk (free conversation)"]
     K1 --> L["task_result_confirm"]
     K2 --> L
     K3 --> L
@@ -153,29 +155,29 @@ flowchart TD
 
 
 
-实线为普通边，虚线为条件边。各任务均实现为子图（如 `profile_suggestion` 内部为 `profile_welcome_node → profile_generate_node`），子图事件以 `values|<subgraph>:<id>` 命名空间推送至客户端。新增任务类型只需新增子图并注册路由。
+Solid lines are normal edges; dashed lines are conditional edges. Each task is implemented as a subgraph (for example, `profile_suggestion` runs `profile_welcome_node → profile_generate_node` internally), and subgraph events are pushed to the client under the `values|<subgraph>:<id>` namespace. Adding a new task type only requires a new subgraph and a registered route.
 
-### 人工在环审核流程
+### Human-in-the-Loop review flow
 
 ```mermaid
 flowchart LR
-    A["生成建议"] --> B["task_result_confirm<br/>interrupt()"]
-    B --> C["Checkpoint 持久化"]
+    A["Generate suggestion"] --> B["task_result_confirm<br/>interrupt()"]
+    B --> C["Checkpoint persisted"]
     C --> D{"resume"}
-    D -->|ok| E["写入 Store / 企业微信"]
-    D -->|discard| F["结束"]
+    D -->|ok| E["Write to Store / WeCom"]
+    D -->|discard| F["End"]
     D -->|recreate| A
 ```
 
 
 
-中断载荷包含任务说明及新旧数据对比（如 `old_profile` / `new_profile`）；客户端通过 `Command(resume=...)` 在同一 thread 上恢复执行。状态持久化于 PostgreSQL，审核可异步完成，不依赖请求进程存活。
+The interrupt payload contains a task description and a before/after comparison (e.g. `old_profile` / `new_profile`). The client resumes execution on the same thread with `Command(resume=...)`. State is persisted in PostgreSQL, so review can happen asynchronously without depending on the request process staying alive.
 
-### 部署架构
+### Deployment architecture
 
 ```mermaid
 flowchart LR
-    subgraph E1["ECS A（2 vCPU / 4 GiB）"]
+    subgraph E1["ECS A (2 vCPU / 4 GiB)"]
         subgraph DC["docker compose"]
             API["langgraph-api<br/>sagt:v26.5<br/>2024 → 8000"]
             PG[("postgres:16")]
@@ -187,73 +189,73 @@ flowchart LR
         ADM["sagt_admin :5000"] --> API
         SB["sagt_sidebar :8000"] --> API
     end
-    subgraph E2["ECS B（4 vCPU / 8 GiB）"]
+    subgraph E2["ECS B (4 vCPU / 8 GiB)"]
         LF["Langfuse :3000<br/>web / worker / PostgreSQL / ClickHouse / Redis / MinIO"]
     end
-    API -.->|内网 Trace| LF
+    API -.->|private-network trace| LF
 ```
 
 
 
-- 业务镜像 `sagt:v26.5` 以 `langchain/langgraph-api:3.12-wolfi` 为基础镜像，打包 `src/` 及依赖，并通过 `LANGSERVE_GRAPHS`、`LANGGRAPH_HTTP` 注册图与扩展路由
-- PostgreSQL 数据目录挂载至宿主机卷，容器重建后记忆数据不丢失
-- Langfuse 资源占用较高（ClickHouse 等组件），独立部署于单独实例，经内网接收 Trace，客户数据不出私有网络
+- The business image `sagt:v26.5` is built on `langchain/langgraph-api:3.12-wolfi`, packages `src/` and its dependencies, and registers the graph and custom routes via `LANGSERVE_GRAPHS` and `LANGGRAPH_HTTP`
+- The PostgreSQL data directory is mounted on a host volume, so memory data survives container rebuilds
+- Langfuse is resource-heavy (ClickHouse and other components), so it runs on its own instance and receives traces over the private network; customer data never leaves the private network
 
 
 
-## 目录结构
+## Directory Structure
 
 ```
 sagt-sales-agent/
-├── sagt_agent/                     # Agent 服务
+├── sagt_agent/                     # Agent service
 │   ├── src/
-│   │   ├── graphs/sagt_graph/      # 主图（sagt_graph.py）、State、加载节点及 6 个子图
+│   │   ├── graphs/sagt_graph/      # Main graph (sagt_graph.py), State, loader nodes and 6 subgraphs
 │   │   │   ├── sagt_sub_graph_profile/
 │   │   │   ├── sagt_sub_graph_tag/
 │   │   │   ├── sagt_sub_graph_chat_suggestion/
 │   │   │   ├── sagt_sub_graph_kf_chat_suggestion/
 │   │   │   ├── sagt_sub_graph_schedule/
 │   │   │   └── sagt_sub_graph_talk/
-│   │   ├── llm/                    # 意图识别、各任务生成与自由对话的 Prompt 及模型调用
-│   │   ├── models/                 # Pydantic 结构化输出模型（SagtBaseModel）
-│   │   ├── store/                  # Store 访问封装
-│   │   ├── tools/                  # Store 工具、企业微信工具
-│   │   ├── utils/                  # 日志、时间格式化、调试切面
-│   │   ├── auth/                   # 自定义鉴权
-│   │   └── webapp/                 # 扩展 HTTP 路由
-│   ├── test/llm_test/            # 意图识别、各任务生成及 Schema 的单元测试
-│   ├── langgraph.json              # 图注册、鉴权、扩展路由、运行时配置
-│   ├── sagt.dockerfile             # 业务镜像构建
-│   ├── docker-compose.yml          # langgraph-api + PostgreSQL + Redis 编排
+│   │   ├── llm/                    # Prompts and model calls for intent detection, task generation and free conversation
+│   │   ├── models/                 # Pydantic structured-output models (SagtBaseModel)
+│   │   ├── store/                  # Store access wrapper
+│   │   ├── tools/                  # Store tools, WeCom tools
+│   │   ├── utils/                  # Logging, time formatting, debug aspects
+│   │   ├── auth/                   # Custom auth
+│   │   └── webapp/                 # Custom HTTP routes
+│   ├── test/llm_test/              # Unit tests for intent detection, task generation and schemas
+│   ├── langgraph.json              # Graph registration, auth, custom routes, runtime config
+│   ├── sagt.dockerfile             # Business image build
+│   ├── docker-compose.yml          # langgraph-api + PostgreSQL + Redis
 │   └── .env.example
-├── sagt_client/                    # 客户端 SDK 与调试脚本
-│   ├── agent_client/               # 任务调用、中断查询与恢复
-│   └── store_client/               # Store 读写、数据初始化
+├── sagt_client/                    # Client SDK and debugging scripts
+│   ├── agent_client/               # Task calls, interrupt lookup and resume
+│   └── store_client/               # Store reads/writes, data initialisation
 │       └── data/
-├── sagt_admin/                     # 管理后台（Flask）
+├── sagt_admin/                     # Admin console (Flask)
 │   ├── sagt_store_api/
 │   ├── templates/
 │   ├── static/
 │   └── sagt_admin_app.py
-└── sagt_sidebar/                   # 导购侧边栏（FastAPI）
+└── sagt_sidebar/                   # Sales associate sidebar (FastAPI)
     ├── sagt_agent_api/
     ├── sagt_web/                   # index.html / app.js / styles.css
     └── sagt_sidebar_app.py
 ```
 
-四个模块均为独立的 uv 项目，分别维护依赖与 `.env`。
+Each of the four modules is an independent uv project with its own dependencies and `.env`.
 
-## 核心功能
+## Core Features
 
 
 
-### 1. 客户上下文加载
+### 1. Loading customer context
 
-主图前段由 6 个加载节点依次将员工信息、全局标签体系、客户信息、企业微信会话、微信客服记录、微信小店订单写入 State，供下游子图共享，避免重复查询。各节点向 `node_result` 追加执行记录（节点名、结果码、提示信息、异常列表），该字段采用追加型 reducer，形成可追溯的执行轨迹。
+The first part of the main graph runs six loader nodes in order, writing employee info, the global tag taxonomy, customer info, WeCom chats, WeChat Customer Service records and WeChat Shop orders into State, where downstream subgraphs share them without repeated queries. Each node appends an execution record (node name, result code, message, exception list) to `node_result`, which uses an append reducer to form a traceable execution trail.
 
-### 2. 意图识别与子图路由
+### 2. Intent detection and subgraph routing
 
-`intent_detection` 判定任务类型，经条件边分派至对应子图。各子图结构一致（提示节点 → 生成节点），输出统一的结果结构：
+`intent_detection` decides the task type and dispatches to the matching subgraph through conditional edges. Every subgraph has the same structure (prompt node → generation node) and returns a uniform result:
 
 ```json
 {
@@ -265,86 +267,86 @@ sagt-sales-agent/
 
 
 
-### 3. 结构化输出
+### 3. Structured output
 
-各类结果以 Pydantic 模型定义，基类提供 `get_schema_json()` 与 `get_example_json()`。调用大模型时将 JSON Schema 与示例注入 Prompt，并约束"仅返回合法 JSON、不包含代码块标记、不含未定义字段"，保证输出可被稳定解析并直接用于展示与持久化。
+Each result type is defined as a Pydantic model, and the base class provides `get_schema_json()` and `get_example_json()`. When calling the LLM, the JSON Schema and an example are injected into the prompt with the constraint "return only valid JSON, no code fences, no undefined fields", so output can be parsed reliably and used directly for display and persistence.
 
-### 4. 人工在环审核
+### 4. Human-in-the-Loop review
 
-画像、标签、日程类任务在 `task_result_confirm` 触发 `interrupt()`，提供完整的审核描述与新旧数据对比，并约定 resume 数据结构：
+Profile, tag and schedule tasks trigger `interrupt()` in `task_result_confirm`, providing a full review description and a before/after comparison, with an agreed resume payload:
 
-- `ok`：确认，写入 Store；标签通过企业微信 `mark_tag` 同步（使用应用自建规则组下的标签），日程通过 `oa/schedule/add` 创建，并以应用消息通知导购
-- `discard`：放弃
-- `recreate`：返回生成节点重新生成
+- `ok`: confirm and write to Store; tags are synced via WeCom `mark_tag` (using tags under the app's own rule group), schedules are created via `oa/schedule/add`, and the associate is notified with an app message
+- `discard`: abandon
+- `recreate`: go back to the generation node and regenerate
 
-聊天建议、客服建议为只读建议，不修改数据，直接返回结果。
+Chat suggestions and customer service suggestions are read-only and do not modify data, so they return directly.
 
-### 5. 长期记忆数据模型
+### 5. Long-term memory data model
 
-Store 采用 `namespace + key + value` 组织数据：
-
-
-| 数据      | namespace                           | key           |
-| ------- | ----------------------------------- | ------------- |
-| 客户信息与画像 | `["external_user", follow_user_id]` | `external_id` |
-| 标签体系    | `["tags_setting"]`                  | `tag_id`      |
-| 企业微信会话  | `["wxqy_msg", from_to_sorted_key]`  | `msg_id`      |
-| 微信客服消息  | `["wxkf_msg", external_id]`         | `msg_id`      |
-| 微信小店订单  | `["wxxd_order", union_id]`          | `order_id`    |
+Store organises data as `namespace + key + value`:
 
 
-- **多租户隔离**：客户数据按导购 ID 划分 namespace
-- **跨系统身份关联**：企业微信 `external_userid` 与微信小店 `openid` 分属不同身份体系，通过 `unionid` 关联订单与客户
-- **幂等写入**：以业务主键作为 key，重复同步即覆盖，不产生重复数据
+| Data | namespace | key |
+| ---- | --------- | --- |
+| Customer info and profile | `["external_user", follow_user_id]` | `external_id` |
+| Tag taxonomy | `["tags_setting"]` | `tag_id` |
+| WeCom chats | `["wxqy_msg", from_to_sorted_key]` | `msg_id` |
+| WeChat Customer Service messages | `["wxkf_msg", external_id]` | `msg_id` |
+| WeChat Shop orders | `["wxxd_order", union_id]` | `order_id` |
 
 
-
-### 6. Assistant 与 Thread 管理
-
-以 `{graph_id}_{user_id}_{external_id}` 生成稳定的 UUID 作为 `assistant_id`，创建时将导购与客户写入 `configurable` 配置（`if_exists="do_nothing"`），实现"一个导购 × 一个客户"对应一个固定 Assistant；thread 与业务实体映射，便于检索和恢复未完成的中断。
-
-### 7. 流式输出
-
-客户端以 `values` 模式订阅运行过程（含子图事件），每个节点完成后推送当前 State，侧边栏据此实时渲染加载、生成、待确认等阶段。
-
-### 8. 可观测性
-
-Agent 接入自建 Langfuse，记录每次运行的完整调用树：各节点耗时、发送给大模型的 Prompt、模型输出与 token 用量，用于定位慢节点、排查输出异常与评估成本。开发阶段同时支持 LangSmith Tracing 与 LangGraph Studio 可视化调试。
-
-### 9. 侧边栏运行模式
-
-生产环境中侧边栏挂载于企业微信聊天工具栏，经 JS-SDK 获取当前会话客户；脱离企业微信时以配置的演示客户 ID 在浏览器中独立运行，便于开发调试与演示。
-
-## 技术架构特点
-
-- **模块化设计**：Agent 服务、客户端、管理后台、侧边栏四个模块独立开发与部署；任务以子图形式扩展，新增能力不影响主流程
-- **智能体记忆**：基于 LangGraph Checkpointer 与 Store 实现短期执行状态与长期客户记忆的分层管理，PostgreSQL 持久化
-- **API 封装**：基于 LangGraph Server 对外提供统一的鉴权 HTTP 接口，客户端 SDK 统一封装调用，便于系统集成
-- **人工在环可控**：按操作风险分级，只读建议直接返回，写操作必须经人工确认，兼顾效率与业务安全
-- **可观测**：Trace 全链路记录，可观测服务私有化部署，满足客户数据不出域的合规要求
+- **Multi-tenant isolation**: customer data is partitioned into namespaces by sales associate ID
+- **Cross-system identity linking**: the WeCom `external_userid` and the WeChat Shop `openid` belong to different identity systems, so orders are linked to customers through `unionid`
+- **Idempotent writes**: business primary keys are used as keys, so re-syncing overwrites rather than duplicating data
 
 
 
-## 运行效果
+### 6. Assistant and thread management
+
+A stable UUID generated from `{graph_id}_{user_id}_{external_id}` is used as the `assistant_id`, and the associate and customer are written into the `configurable` config on creation (`if_exists="do_nothing"`), giving each "associate × customer" pair one fixed Assistant. Threads map to business entities, making it easy to find and resume unfinished interrupts.
+
+### 7. Streaming
+
+The client subscribes to runs in `values` mode (including subgraph events). After each node finishes, the current State is pushed, and the sidebar renders the loading, generating and awaiting-confirmation stages in real time.
+
+### 8. Observability
+
+The agent reports to self-hosted Langfuse, which records the full call tree of every run: per-node latency, the prompt sent to the LLM, model output and token usage — used to find slow nodes, investigate bad output and estimate cost. During development, LangSmith tracing and LangGraph Studio visual debugging are also supported.
+
+### 9. Sidebar run modes
+
+In production the sidebar is mounted in the WeCom chat toolbar and gets the current chat's customer through the JS-SDK. Outside WeCom it runs standalone in a browser with a configured demo customer ID, which makes development, debugging and demos easier.
+
+## Architectural Highlights
+
+- **Modular design**: the agent service, client, admin console and sidebar are developed and deployed independently; tasks are added as subgraphs without affecting the main flow
+- **Agent memory**: LangGraph Checkpointer and Store separate short-term execution state from long-term customer memory, persisted in PostgreSQL
+- **API layer**: LangGraph Server exposes a single authenticated HTTP API, and the client SDK wraps all calls for easy integration
+- **Controlled human oversight**: operations are tiered by risk — read-only suggestions return directly, while every write must be confirmed by a person, balancing efficiency and business safety
+- **Observability**: end-to-end traces with a privately hosted observability service, meeting the requirement that customer data stays inside the private network
 
 
-| 指标   | 结果                                                              |
-| ---- | --------------------------------------------------------------- |
-| 图规模  | 9 个准备 / 加载节点 + 意图识别 + 6 个子图（5 类任务 + 自由对话）+ 1 个确认节点              |
-| 演示数据 | 1 名导购、1 名客户、8 笔微信小店订单及对应会话与客服记录                                 |
-| 聊天建议 | 全部加载节点 `execute_result_code = 0`，结合会话与历史偏好生成话术及推荐理由，无中断直接返回     |
-| 客户画像 | 生成 20 余项画像字段；interrupt 返回新旧画像对比，`resume` 确认后写入 Store，管理后台客户详情可见 |
-| 人工在环  | 中断查询与确认写入通过命令行（`get_interrupt` / `resume_interrupt`）及侧边栏按钮验证    |
-| 资源   | Agent、管理后台、侧边栏三个服务同时运行于 2 vCPU / 4 GiB ECS                      |
+
+## Results
+
+
+| Metric | Result |
+| ------ | ------ |
+| Graph size | 9 preparation / loader nodes + intent detection + 6 subgraphs (5 tasks + free conversation) + 1 confirmation node |
+| Demo data | 1 sales associate, 1 customer, 8 WeChat Shop orders with matching chats and customer service records |
+| Chat suggestion | All loader nodes return `execute_result_code = 0`; talking points and rationale are generated from chats and past preferences and returned directly with no interrupt |
+| Customer profile | 20+ profile fields generated; the interrupt returns an old/new profile comparison, and after `resume` confirmation it is written to Store and visible in the admin console's customer detail page |
+| Human-in-the-loop | Interrupt lookup and confirmed writes verified via the command line (`get_interrupt` / `resume_interrupt`) and the sidebar buttons |
+| Resources | Agent, admin console and sidebar all run simultaneously on a 2 vCPU / 4 GiB ECS instance |
 
 
 
 
-## 快速开始
+## Quick Start
 
 
 
-### 1. 环境准备
+### 1. Prerequisites
 
 ```bash
 # Python 3.12 + uv
@@ -356,20 +358,20 @@ cd sagt-sales-agent
 
 
 
-### 2. 配置
+### 2. Configuration
 
 ```bash
-cp sagt_agent/.env.example   sagt_agent/.env     # API_KEY、DEMO_USER_*、LANGSMITH_* / LANGFUSE_*、IMAGE_NAME
-cp sagt_client/.env.example  sagt_client/.env    # SAGT_SERVER_URL、SAGT_USER_ID / PASSWORD
+cp sagt_agent/.env.example   sagt_agent/.env     # API_KEY, DEMO_USER_*, LANGSMITH_* / LANGFUSE_*, IMAGE_NAME
+cp sagt_client/.env.example  sagt_client/.env    # SAGT_SERVER_URL, SAGT_USER_ID / PASSWORD
 cp sagt_admin/.env.example   sagt_admin/.env     # ADMIN_USER_ID / PASSWORD
 cp sagt_sidebar/.env.example sagt_sidebar/.env   # WEB_USER_ID / PASSWORD
 ```
 
-client、admin、sidebar 访问 Agent 的凭据需与 `sagt_agent/.env` 中的 `DEMO_USER_ID` / `DEMO_USER_PASSWORD` 一致。LangSmith 账号不在默认 US 区域时需配置 `LANGSMITH_ENDPOINT`。
+The credentials that client, admin and sidebar use to access the agent must match `DEMO_USER_ID` / `DEMO_USER_PASSWORD` in `sagt_agent/.env`. If your LangSmith account is not in the default US region, set `LANGSMITH_ENDPOINT`.
 
-### 3. 启动 Agent 服务
+### 3. Start the agent service
 
-**方式一：本地开发**
+**Option 1: local development**
 
 ```bash
 cd sagt_agent
@@ -378,68 +380,68 @@ uv run langgraph dev --host 127.0.0.1 --port 2024
 # Studio: https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024
 ```
 
-**方式二：Docker Compose 部署**
+**Option 2: Docker Compose**
 
 ```bash
 cd sagt_agent
-docker build -f sagt.dockerfile -t sagt:v26.5 .     # 构建业务镜像（与 .env 中 IMAGE_NAME 一致）
-docker compose up -d                                # 启动 langgraph-api + PostgreSQL + Redis
-docker compose logs -f                              # 查看日志
-# docker compose down                               # 停止
+docker build -f sagt.dockerfile -t sagt:v26.5 .     # build the business image (must match IMAGE_NAME in .env)
+docker compose up -d                                # start langgraph-api + PostgreSQL + Redis
+docker compose logs -f                              # view logs
+# docker compose down                               # stop
 ```
 
-**方式三：Standalone 部署**（使用独立的 PostgreSQL 与 Redis）
+**Option 3: Standalone** (with separate PostgreSQL and Redis)
 
 ```bash
-# .env 中配置 DATABASE_URI 与 REDIS_URI
+# set DATABASE_URI and REDIS_URI in .env
 docker run -d --rm --name sagt --env-file .env -p 2024:8000 sagt:v26.5
 docker logs -f sagt
 ```
 
 
 
-### 4. 部署 Langfuse（可选）
+### 4. Deploy Langfuse (optional)
 
 ```bash
-# 在独立实例上
+# on a separate instance
 cd sagt-langfuse
-docker compose up -d                # http://<langfuse-host>:3000，创建组织、项目并生成 Key
+docker compose up -d                # http://<langfuse-host>:3000 — create an org and project, then generate keys
 ```
 
-在 `sagt_agent/.env` 中启用：
+Enable it in `sagt_agent/.env`:
 
 ```bash
 LANGFUSE_ENABLED=true
 LANGFUSE_PUBLIC_KEY=pk-lf-xxx
 LANGFUSE_SECRET_KEY=sk-lf-xxx
-LANGFUSE_BASE_URL=http://<langfuse-内网IP>:3000
+LANGFUSE_BASE_URL=http://<langfuse-private-ip>:3000
 ```
 
 
 
-### 5. 初始化数据与调试
+### 5. Initialise data and debug
 
 ```bash
 cd sagt_client
 uv sync
 
 cd store_client
-uv run sagt_demo_init.py              # 写入演示数据
-uv run sagt_store_test.py             # 查看 Store
+uv run sagt_demo_init.py              # write demo data
+uv run sagt_store_test.py             # inspect Store
 
 cd ../agent_client
-uv run sagt_agent_test.py chat        # 聊天建议
-uv run sagt_agent_test.py profile     # 客户画像（触发中断）
+uv run sagt_agent_test.py chat        # chat suggestion
+uv run sagt_agent_test.py profile     # customer profile (triggers an interrupt)
 uv run sagt_agent_test.py get_interrupt
-uv run sagt_agent_test.py resume_interrupt                # 确认
-# uv run sagt_agent_test.py resume_confirmed discard      # 放弃
-# uv run sagt_agent_test.py resume_confirmed recreate     # 重新生成
-uv run sagt_agent_test.py schedule    # 日程建议
+uv run sagt_agent_test.py resume_interrupt                # confirm
+# uv run sagt_agent_test.py resume_confirmed discard      # discard
+# uv run sagt_agent_test.py resume_confirmed recreate     # regenerate
+uv run sagt_agent_test.py schedule    # schedule suggestion
 ```
 
 
 
-### 6. 启动管理后台与侧边栏
+### 6. Start the admin console and sidebar
 
 ```bash
 cd sagt_admin && uv sync && uv run sagt_admin_app.py        # http://localhost:5000
@@ -448,34 +450,34 @@ cd sagt_sidebar && uv sync && uv run sagt_sidebar_app.py    # http://localhost:8
 
 
 
-## 项目中遇到的问题与解决
+## Problems Encountered and Solutions
 
 
 
-### 1. 国内服务器拉取 Docker 镜像阻塞
+### 1. Docker image pulls blocked on a mainland China server
 
-服务器位于杭州，Docker Hub 直连不可用，`daemon.json` 中三个公共加速源被顺序轮询，其中一个已失效，导致 `docker pull` 长时间停留在 `Waiting` / `Retrying`。我通过 `curl` 请求各加速源的 `/v2/` 接口，按返回码（401 可用、000 不可达）筛选可用源，改为以加速源前缀显式拉取后 `docker tag` 回标准名称；对体积较大的 langgraph-api 基础镜像使用 `nohup` 后台循环自动重试。改进方向：使用云厂商私有镜像仓库或预先导出离线镜像包。
+The server is in Hangzhou, where Docker Hub is not directly reachable. `daemon.json` listed three public mirrors that were tried in turn, and one had stopped working, so `docker pull` hung at `Waiting` / `Retrying` for long periods. I requested each mirror's `/v2/` endpoint with `curl` and filtered usable ones by status code (401 = available, 000 = unreachable), then pulled explicitly with the mirror prefix and `docker tag`ged the images back to their standard names. For the large langgraph-api base image I used a `nohup` background loop that retried automatically. Next step: use a cloud provider's private registry or pre-exported offline image packages.
 
-### 2. 客户端鉴权失败（"获取 token 失败"）
+### 2. Client authentication failure ("failed to get token")
 
-Agent 服务启用自定义鉴权，客户端需以账号密码换取 token。排查发现 `sagt_client/.env` 中的凭据与 `sagt_agent/.env` 的 `DEMO_USER_ID` / `DEMO_USER_PASSWORD` 不一致；统一后鉴权通过。同时修正演示数据的归属导购 ID，否则数据写入其他导购的 namespace，侧边栏与后台均无法查询。改进方向：各模块共享基础配置，并在启动时执行鉴权自检。
+The agent service uses custom auth, and the client exchanges a username and password for a token. The cause turned out to be that the credentials in `sagt_client/.env` did not match `DEMO_USER_ID` / `DEMO_USER_PASSWORD` in `sagt_agent/.env`; once aligned, auth succeeded. I also corrected the sales associate ID that owned the demo data — otherwise the data was written into another associate's namespace and neither the sidebar nor the admin console could find it. Next step: share base configuration across modules and run an auth self-check at startup.
 
-### 3. LangSmith 追踪与 Studio 版本限制
+### 3. LangSmith tracing and Studio version limits
 
-LangSmith 账号位于 APAC 区域，SDK 默认上报至 US 区域，需显式配置 `LANGSMITH_ENDPOINT`；`.env` 仅在服务启动时加载，修改后需重启。Studio 的 "API key missing" 提示实际由 `LANGSMITH_TRACING=false` 触发；"Studio tracing 需要 langgraph-api ≥ 0.11" 源于依赖锁定在 0.6.9。为保证兼容性未升级依赖，Trace 改由 LangSmith 控制台及自建 Langfuse 查看。
+The LangSmith account is in the APAC region, while the SDK reports to the US region by default, so `LANGSMITH_ENDPOINT` must be set explicitly; `.env` is only loaded at startup, so changes need a restart. Studio's "API key missing" message was actually triggered by `LANGSMITH_TRACING=false`, and "Studio tracing requires langgraph-api ≥ 0.11" came from the dependency being pinned at 0.6.9. To keep compatibility I did not upgrade, and viewed traces in the LangSmith console and self-hosted Langfuse instead.
 
-### 4. 脱离企业微信运行侧边栏
+### 4. Running the sidebar outside WeCom
 
-侧边栏生产环境依赖企业微信 JS-SDK 获取当前会话客户的 `external_id`。在企业微信不可用的情况下，以配置的演示客户 ID 替代该上下文，侧边栏在浏览器中独立运行，五类任务与审核流程均完整验证。改进方向：将会话上下文抽象为可替换的 Provider，分别适配企业微信、浏览器调试及其他 IM 渠道。
+In production the sidebar relies on the WeCom JS-SDK to get the current chat customer's `external_id`. With WeCom unavailable, I substituted a configured demo customer ID for that context so the sidebar runs standalone in a browser, and verified all five tasks and the review flow end to end. Next step: abstract the chat context into a swappable provider with adapters for WeCom, browser debugging and other IM channels.
 
-### 5. 2 vCPU / 4 GiB 服务器内存受限
+### 5. Memory limits on a 2 vCPU / 4 GiB server
 
-服务器上运行着其他项目的 Milvus 相关容器，远程开发环境还残留一个旧的扩展宿主进程（约 1 GB）。停止旧容器并将重启策略改为 `no`、清理残留进程后，已用内存由 1.8 GB 降至 1.2 GB；之后采用单编辑器窗口 + 多终端运行各模块，避免每个窗口额外占用约 500 MB。Langfuse 因 ClickHouse 等组件资源占用较高，单独部署于 4 vCPU / 8 GiB 实例。改进方向：为容器设置内存上限并配置 SWAP，防止 OOM。
+The server was also running Milvus containers from another project, and the remote development environment had a leftover extension host process (~1 GB). After stopping the old containers, setting their restart policy to `no` and clearing the leftover process, memory in use fell from 1.8 GB to 1.2 GB. I then worked with a single editor window and multiple terminals for the modules, avoiding the extra ~500 MB each window costs. Langfuse, being resource-heavy because of ClickHouse and other components, was deployed on a separate 4 vCPU / 8 GiB instance. Next step: set container memory limits and configure swap to prevent OOM.
 
-### 6. 密钥管理
+### 6. Secret management
 
-上游代码将 `.env` 纳入版本控制，`.env.example` 中残留真实企业 ID。发布时使用全新提交历史，`.env` 加入 `.gitignore`，示例文件敏感值替换为占位符，并在提交前通过 `grep` 按密钥前缀扫描，确保无密钥入库。
+The upstream code tracked `.env` in version control, and `.env.example` still contained a real corporate ID. For release I used a fresh commit history, added `.env` to `.gitignore`, replaced sensitive values in the example files with placeholders, and scanned for key prefixes with `grep` before committing to make sure no secrets were checked in.
 
 ## About
 
-基于 LangGraph 的零售销售多智能体系统：意图识别路由 6 个子图（客户画像 / 客户标签 / 聊天建议 / 客服建议 / 日程建议 / 自由对话），Pydantic 结构化输出，Store 长期记忆管理客户画像与订单，interrupt 人工在环审核后写入并同步企业微信；Docker Compose 部署（langgraph-api + PostgreSQL + Redis），自建 Langfuse 可观测。
+A LangGraph multi-agent system for retail sales: intent detection routes to 6 subgraphs (customer profile / customer tags / chat suggestion / customer service suggestion / schedule suggestion / free conversation), Pydantic structured output, Store long-term memory for customer profiles and orders, and interrupt-based human-in-the-loop review before writing and syncing to WeCom. Deployed with Docker Compose (langgraph-api + PostgreSQL + Redis), with self-hosted Langfuse for observability.
