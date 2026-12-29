@@ -1,6 +1,6 @@
 # Sagt: A LangGraph Multi-Agent System for Retail Sales
 
-**English** | [中文](README.zh-CN.md)
+**English** | [中文](README.md)
 
 ## Overview
 
