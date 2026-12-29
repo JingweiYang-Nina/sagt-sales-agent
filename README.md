@@ -1,6 +1,6 @@
 # Sagt：基于 LangGraph 的零售销售多智能体系统
 
-[English](README.md) | **中文**
+[English](README.en.md) | **中文**
 
 ## 项目概述
 
